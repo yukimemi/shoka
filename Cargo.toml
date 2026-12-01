@@ -50,7 +50,7 @@ anyhow = "1.0.105"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-owo-colors = "4.4.1"
+owo-colors = "4.4.2"
 unicode-width = "0.2.3"
 regex = "1.13.2"
 
