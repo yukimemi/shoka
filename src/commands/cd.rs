@@ -7,13 +7,10 @@
 //! - **`$SHOKA_CD_OUT` (wrapper contract)** — when this env var is
 //!   set, the path is written to the named file and nothing goes to
 //!   stdout. The shell wrapper installed by `shoka init-shell`
-//!   creates a temp file, points the env var at it, redirects shoka
-//!   cd's stdout to stderr (so `inquire`'s prompt UI is *visible* to
-//!   the user instead of being captured), and finally reads the temp
-//!   file to do the `cd`. This sidechannel is the only safe way to
-//!   pair an interactive picker with a captured path — `inquire`
-//!   0.9 writes its UI to stdout and exposes no public switch to
-//!   stderr, so the wrapper must give the path its own channel.
+//!   creates a temp file, points the env var at it, runs shoka, and
+//!   reads the temp file back to do the `cd`. The picker UI draws on
+//!   stderr's alternate screen ([`crate::picker`]), so it never
+//!   touches the stdout the path might otherwise be captured from.
 //! - **stdout (manual contract)** — when the env var is unset, the
 //!   path is printed to stdout. Useful when invoking `shoka cd`
 //!   directly to feed a script or copy a path.
@@ -33,11 +30,12 @@
 //! produces a clear shoka error rather than the shell's confusing
 //! `cd: No such file or directory`.
 
-use std::fmt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use inquire::Select;
+use owo_colors::OwoColorize;
+
+use crate::picker::{self, Item};
 
 use crate::cli::CdArgs;
 use crate::commands::ShokaContext;
@@ -259,18 +257,15 @@ pub(crate) fn choose_by_hint<'a>(
     }
 }
 
-/// Fuzzy-select among `candidates` via [`inquire::Select`] (which
-/// uses its own internal fuzzy match algorithm; nucleo only lands
-/// for the TUI). Items are wrapped in a thin `Display` adapter so
-/// the picker can return the chosen [`Repo`] reference directly —
-/// no string round-trip + linear scan on the way back.
+/// Fuzzy-select among `candidates` with the shared [`crate::picker`]
+/// (nucleo scoring, ratatui card, one buffered write per frame) and
+/// return the chosen [`Repo`] reference directly.
 ///
-/// Each item renders as `slug` plus, when the entry has a path
+/// Each row renders as `slug` plus, when the entry has a path
 /// override (`shoka import` for repos cloned with a non-default
-/// dir name, or multiple checkouts of the same remote), `→ <path>`
+/// dir name, or multiple checkouts of the same remote), the path
 /// with `$HOME` tilde-shortened. Path-less entries (laid out by
-/// `shoka clone` against the configured layout) render slug only,
-/// matching the historic look.
+/// `shoka clone` against the configured layout) render slug only.
 ///
 /// `page_size` is the number of rows shown at once, sourced from
 /// `[global.ui].cd_page_size` (floored at 1 by the config resolver).
@@ -285,31 +280,29 @@ pub(crate) fn fuzzy_pick<'a>(
         bail!("nothing to pick — candidate list is empty");
     }
 
-    /// `inquire::Select` requires its options to be `Display` and
-    /// returns the chosen option by value. A reference-carrying
-    /// wrapper lets us hand the picker borrowed `&Repo`s and pull the
-    /// reference back out without reallocating slug strings.
-    #[derive(Clone)]
-    struct RepoItem<'r>(&'r Repo);
-    impl fmt::Display for RepoItem<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(&self.0.slug())?;
-            if let Some(p) = &self.0.path {
-                write!(f, "  →  {}", tilde_shorten(p))?;
-            }
-            Ok(())
-        }
-    }
+    let items = candidates
+        .iter()
+        .map(|r| Item {
+            label: r.slug(),
+            detail: r.path.as_deref().map(tilde_shorten),
+        })
+        .collect();
+    let Some(idx) = picker::pick(prompt, items, page_size)? else {
+        bail!("repo selection cancelled");
+    };
+    let chosen = candidates[idx];
+    let detail = chosen.path.as_deref().map(tilde_shorten);
 
-    let items: Vec<RepoItem<'a>> = candidates.iter().copied().map(RepoItem).collect();
-    // `page_size` controls how many rows the picker shows at once.
-    // Configurable via `[global.ui].cd_page_size`; the resolver floors
-    // it at 1 so inquire (which panics on a zero page size) is safe.
-    let chosen = Select::new(prompt, items)
-        .with_page_size(page_size)
-        .prompt()
-        .context("repo selection cancelled")?;
-    Ok(chosen.0)
+    // The alt screen leaves nothing behind, so echo the choice the way
+    // the old prompt did — a line in scrollback saying where we went.
+    eprintln!(
+        "{} {} {}{}",
+        "✔".green(),
+        prompt.dimmed(),
+        chosen.slug().bold(),
+        detail.map_or_else(String::new, |path| format!("  {path}"))
+    );
+    Ok(chosen)
 }
 
 /// Render `p` with the user's home dir collapsed to `~`. Falls back

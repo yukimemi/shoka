@@ -153,6 +153,10 @@ Behavior of the installed function:
 - `shoka cd [hint]` — fuzzy picker (or direct hint), cds on
   selection. The path travels out-of-band via a `SHOKA_CD_OUT`
   sidechannel file so the interactive prompt UI can render normally.
+  Picker keys: type to filter (fuzzy, space-separated terms are
+  ANDed), `↑`/`↓` or `Ctrl-P`/`Ctrl-N` to move, `PgUp`/`PgDn` to
+  page, `Enter` to select, `Esc` / `Ctrl-C` to cancel. `shoka rm`
+  uses the same picker.
 - `shoka tui [--tag …]` — same as bare `shoka`, with explicit args.
 - `shoka <anything-else>` — passes through to the binary
   unchanged (`shoka clone <url>`, `shoka list`, `shoka exec …`,
