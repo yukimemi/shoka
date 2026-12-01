@@ -104,6 +104,9 @@ struct State {
     offset: usize,
     /// List height of the last frame; paging and scrolling use it.
     rows: usize,
+    /// Number of content characters skipped horizontally in every row.
+    horizontal_offset: usize,
+    row_width: usize,
 }
 
 impl State {
@@ -120,6 +123,8 @@ impl State {
             sel: 0,
             offset: 0,
             rows: rows.max(1),
+            horizontal_offset: 0,
+            row_width: 0,
         }
     }
 
@@ -151,6 +156,7 @@ impl State {
         }
         self.sel = 0;
         self.offset = 0;
+        self.horizontal_offset = 0;
     }
 
     fn move_sel(&mut self, delta: isize, wrap: bool) {
@@ -207,6 +213,11 @@ impl State {
         i
     }
 
+    fn pan_step(&self) -> usize {
+        // Leave overlap even for double-width characters and the ellipses.
+        (self.row_width.saturating_sub(4) / 2).max(1)
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -225,6 +236,22 @@ impl State {
             KeyCode::Char('n' | 'j') if ctrl && !alt => self.move_sel(1, true),
             KeyCode::PageUp => self.move_sel(-(self.rows as isize), false),
             KeyCode::PageDown => self.move_sel(self.rows as isize, false),
+            KeyCode::Left if alt => {
+                self.horizontal_offset = self.horizontal_offset.saturating_sub(self.pan_step());
+            }
+            KeyCode::Right if alt => {
+                let max = self
+                    .matches
+                    .iter()
+                    .map(|&idx| {
+                        let entry = &self.entries[idx];
+                        entry.label_len + entry.detail.as_ref().map_or(0, |d| 2 + d.chars().count())
+                    })
+                    .max()
+                    .unwrap_or(0);
+                self.horizontal_offset =
+                    (self.horizontal_offset + self.pan_step()).min(max.saturating_sub(1));
+            }
             KeyCode::Left => self.caret = self.caret.saturating_sub(1),
             KeyCode::Right => self.caret = (self.caret + 1).min(self.query.len()),
             KeyCode::Home => self.caret = 0,
@@ -346,6 +373,7 @@ fn render(f: &mut Frame, state: &mut State, prompt: &str, wanted_rows: usize) {
     };
     let mut hints = vec![Span::raw(" ")];
     hints.extend(hint("↑↓", "move"));
+    hints.extend(hint("alt+←→", "scroll"));
     hints.extend(hint("⏎", "select"));
     hints.extend(hint("esc", "cancel"));
 
@@ -428,6 +456,7 @@ fn render(f: &mut Frame, state: &mut State, prompt: &str, wanted_rows: usize) {
     // Keep the rightmost column free for the scrollbar so rows never
     // jump sideways when the list starts or stops scrolling.
     let row_width = list_area.width.saturating_sub(1) as usize;
+    state.row_width = row_width;
 
     let lines: Vec<Line> = if state.matches.is_empty() {
         vec![Line::from(Span::styled(
@@ -455,7 +484,13 @@ fn render(f: &mut Frame, state: &mut State, prompt: &str, wanted_rows: usize) {
                     idx_buf.sort_unstable();
                     idx_buf.dedup();
                 }
-                build_row(entry, &idx_buf, row == state.sel, row_width)
+                build_row(
+                    entry,
+                    &idx_buf,
+                    row == state.sel,
+                    row_width,
+                    state.horizontal_offset,
+                )
             })
             .collect()
     };
@@ -501,7 +536,13 @@ fn card_rect(area: Rect, wanted_rows: usize) -> Rect {
 ///
 /// `hits` are the sorted, deduplicated char indices nucleo matched in
 /// the entry's haystack (`label`, one space, `detail`).
-fn build_row(entry: &Entry, hits: &[u32], selected: bool, width: usize) -> Line<'static> {
+fn build_row(
+    entry: &Entry,
+    hits: &[u32],
+    selected: bool,
+    width: usize,
+    horizontal_offset: usize,
+) -> Line<'static> {
     let bg = selected.then_some(theme::SURFACE0);
     let styled = |fg, bold: bool| {
         let mut s = Style::default().fg(fg);
@@ -552,6 +593,10 @@ fn build_row(entry: &Entry, hits: &[u32], selected: bool, width: usize) -> Line<
                 },
             ));
         }
+    }
+    if horizontal_offset > 0 {
+        let end = (2 + horizontal_offset).min(cells.len());
+        cells.splice(2..end, [('…', detail_style)]);
     }
 
     // Clip to the width, ending in an ellipsis when something was cut.
@@ -800,12 +845,12 @@ mod tests {
             detail: Some(r"~\src\github.com\yukimemi\とても長いリポジトリ名".into()),
         });
         for width in [10usize, 25, 40, 61] {
-            let line = build_row(&entry, &[], true, width);
+            let line = build_row(&entry, &[], true, width, 0);
             assert_eq!(display_width(&line), width, "selected row at {width}");
-            let line = build_row(&entry, &[], false, width);
+            let line = build_row(&entry, &[], false, width, 0);
             assert!(display_width(&line) <= width, "plain row at {width}");
         }
-        let clipped = build_row(&entry, &[], false, 30);
+        let clipped = build_row(&entry, &[], false, 30, 0);
         assert!(plain(&clipped).ends_with('…'), "{:?}", plain(&clipped));
     }
 
@@ -816,7 +861,7 @@ mod tests {
             detail: Some("cd".into()),
         });
         // haystack = "ab cd": index 0 → 'a', index 3 → 'c'.
-        let line = build_row(&entry, &[0, 3], false, 20);
+        let line = build_row(&entry, &[0, 3], false, 20, 0);
         let highlighted: String = line
             .spans
             .iter()
@@ -858,6 +903,46 @@ mod tests {
             !text.contains("yukimemi/shoka"),
             "filtered row leaked: {text}"
         );
+    }
+
+    #[test]
+    fn horizontal_scroll_reveals_distinct_long_checkout_paths() {
+        let prefix = format!("C:/{}", "common/".repeat(24));
+        let mut state = State::new(
+            ["checkout-one", "checkout-two"]
+                .into_iter()
+                .map(|suffix| Item {
+                    label: "github.com/owner/repo".into(),
+                    detail: Some(format!("{prefix}{suffix}")),
+                })
+                .collect(),
+            2,
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        terminal
+            .draw(|f| render(f, &mut state, "cd to:", 2))
+            .unwrap();
+        assert!(!buffer_text(terminal.backend()).contains("checkout-one"));
+        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::ALT);
+        for _ in 0..3 {
+            state.handle_key(right);
+        }
+        terminal
+            .draw(|f| render(f, &mut state, "cd to:", 2))
+            .unwrap();
+        let text = buffer_text(terminal.backend());
+        assert!(text.contains("checkout-one"), "{text}");
+        assert!(text.contains("checkout-two"), "{text}");
+        state.handle_key(key(KeyCode::Down));
+        assert_eq!(state.handle_key(key(KeyCode::Enter)), Outcome::Chosen(1));
+        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::ALT);
+        for _ in 0..3 {
+            state.handle_key(left);
+        }
+        terminal
+            .draw(|f| render(f, &mut state, "cd to:", 2))
+            .unwrap();
+        assert!(buffer_text(terminal.backend()).contains("github.com/owner/repo"));
     }
 
     #[test]

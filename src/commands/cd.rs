@@ -291,14 +291,16 @@ pub(crate) fn fuzzy_pick<'a>(
         bail!("repo selection cancelled");
     };
     let chosen = candidates[idx];
+    let detail = chosen.path.as_deref().map(tilde_shorten);
 
     // The alt screen leaves nothing behind, so echo the choice the way
     // the old prompt did — a line in scrollback saying where we went.
     eprintln!(
-        "{} {} {}",
+        "{} {} {}{}",
         "✔".green(),
         prompt.dimmed(),
-        chosen.slug().bold()
+        chosen.slug().bold(),
+        detail.map_or_else(String::new, |path| format!("  {path}"))
     );
     Ok(chosen)
 }
