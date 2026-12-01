@@ -60,38 +60,6 @@ use crate::actions::{ActionKind, ActionOutcome, run_action};
 use crate::cache::{Cache, current_unix_secs};
 use crate::cli::TuiArgs;
 
-/// Catppuccin Mocha palette, kept as `Color::Rgb` so the dashboard
-/// reads the same on every true-color terminal — falling back to
-/// indexed colors would lose the soft pastel feel that's the whole
-/// point of the theme. The roles below match the upstream palette
-/// names so a future refresh can swap in Frappé / Macchiato /
-/// Latte by retargeting these constants only.
-mod theme {
-    use ratatui::style::Color;
-
-    // Background ramp (deepest → lightest).
-    pub const MANTLE: Color = Color::Rgb(0x18, 0x18, 0x25);
-    pub const BASE: Color = Color::Rgb(0x1e, 0x1e, 0x2e);
-    pub const SURFACE0: Color = Color::Rgb(0x31, 0x32, 0x44);
-    pub const SURFACE1: Color = Color::Rgb(0x45, 0x47, 0x5a);
-    pub const OVERLAY: Color = Color::Rgb(0x6c, 0x70, 0x86);
-
-    // Text ramp.
-    pub const SUBTEXT: Color = Color::Rgb(0xba, 0xc2, 0xde);
-    pub const TEXT: Color = Color::Rgb(0xcd, 0xd6, 0xf4);
-
-    // Accents. Picked from Catppuccin's named roles so the meaning
-    // (success / warning / etc.) is portable across the file.
-    pub const LAVENDER: Color = Color::Rgb(0xb4, 0xbe, 0xfe);
-    pub const SKY: Color = Color::Rgb(0x89, 0xdc, 0xeb);
-    pub const TEAL: Color = Color::Rgb(0x94, 0xe2, 0xd5);
-    pub const GREEN: Color = Color::Rgb(0xa6, 0xe3, 0xa1);
-    pub const YELLOW: Color = Color::Rgb(0xf9, 0xe2, 0xaf);
-    pub const PEACH: Color = Color::Rgb(0xfa, 0xb3, 0x87);
-    pub const RED: Color = Color::Rgb(0xf3, 0x8b, 0xa8);
-    pub const MAUVE: Color = Color::Rgb(0xcb, 0xa6, 0xf7);
-    pub const PINK: Color = Color::Rgb(0xf5, 0xc2, 0xe7);
-}
 use crate::commands::ShokaContext;
 use crate::commands::cd::emit_path;
 use crate::config::ResolvedConfig;
@@ -99,6 +67,7 @@ use crate::gh::{CiStatus, GhSnapshot};
 use crate::git_status::{self, GitStatusSnapshot};
 use crate::paths::ShokaPaths;
 use crate::state::{Repo, Shelf};
+use crate::theme;
 
 pub async fn run(ctx: &ShokaContext, args: TuiArgs) -> Result<()> {
     let resolved = ctx.resolved_config()?;

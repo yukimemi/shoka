@@ -14,12 +14,11 @@
 //!
 //! Each subcommand has a small twist:
 //!
-//! - **`shoka cd`** uses an interactive picker. `inquire` 0.9 writes
-//!   its prompt UI to stdout with no public switch to stderr, so the
-//!   wrapper can't capture stdout (would swallow the prompt).
-//!   Instead it sets [`SHOKA_CD_OUT`] to a tmp file, lets stdout
-//!   flow to the terminal, and reads the resolved path back from
-//!   that file.
+//! - **`shoka cd`** draws an interactive picker on stderr's alternate
+//!   screen. The wrapper can't capture stdout for the path in that
+//!   case, so it sets [`SHOKA_CD_OUT`] to a tmp file, lets the picker
+//!   own the terminal, and reads the resolved path back from that
+//!   file.
 //! - **`shoka tui`** owns stdin/stdout for the ratatui dashboard;
 //!   the path emission goes through the same sidechannel so the
 //!   wrapper's logic is identical.
