@@ -434,7 +434,7 @@ fn extract_git_repo(repo_root: &Path) -> Result<Repo> {
     // back to "origin" when multiple remotes include it.
     let remote = remote.or_else(|| {
         repo.remote_default_name(gix::remote::Direction::Fetch)
-            .and_then(|name| repo.find_remote(name.as_ref()).ok())
+            .and_then(|name| repo.find_remote(name).ok())
     });
 
     let maybe_url = remote.and_then(|r| r.url(gix::remote::Direction::Fetch).cloned());
