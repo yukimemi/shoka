@@ -107,7 +107,7 @@ pub fn parse_clone_input(
         }
     };
 
-    let url = gix::url::parse(url_string.as_str().into())
+    let url = gix::url::parse(url_string.as_str())
         .with_context(|| format!("parsing clone URL `{url_string}`"))?;
     let parts = parse_remote_url(&url)
         .with_context(|| format!("extracting host/owner/name from `{url_string}`"))?;
@@ -144,8 +144,8 @@ mod tests {
     use super::*;
 
     fn parse_url(url_str: &str) -> Result<RemoteParts> {
-        let url = gix::url::parse(url_str.into())
-            .with_context(|| format!("parsing test URL `{url_str}`"))?;
+        let url =
+            gix::url::parse(url_str).with_context(|| format!("parsing test URL `{url_str}`"))?;
         parse_remote_url(&url)
     }
 
