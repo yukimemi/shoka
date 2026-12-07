@@ -35,7 +35,7 @@
 //! - **Multi-select / bulk ops.** The TUI is currently a fancy `cd`
 //!   picker. Bulk `exec --tag X -- ...` would be a natural extension.
 
-use std::io;
+use std::io::{self, BufWriter};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -907,7 +907,9 @@ impl Drop for TerminalGuard {
 /// [`TerminalGuard`] takes care of teardown — including on panic.
 fn run_app(app: &mut App) -> Result<Option<usize>> {
     let _guard = TerminalGuard::new()?;
-    let backend = CrosstermBackend::new(io::stdout());
+    // Batch Ratatui's per-cell writes until the frame is flushed.
+    let output = BufWriter::with_capacity(64 * 1024, io::stdout());
+    let backend = CrosstermBackend::new(output);
     let mut terminal = Terminal::new(backend).context("constructing ratatui terminal")?;
     event_loop(&mut terminal, app)
 }
