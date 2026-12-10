@@ -153,10 +153,11 @@ Behavior of the installed function:
 - `shoka cd [hint]` — fuzzy picker (or direct hint), cds on
   selection. The path travels out-of-band via a `SHOKA_CD_OUT`
   sidechannel file so the interactive prompt UI can render normally.
-  Picker keys: type to filter (fuzzy, space-separated terms are
-  ANDed), `↑`/`↓` or `Ctrl-P`/`Ctrl-N` to move, `PgUp`/`PgDn` to
-  page, `Enter` to select, `Esc` / `Ctrl-C` to cancel. `shoka rm`
-  uses the same picker.
+  Picker (kiri-tui): type to filter (fuzzy; Migemo-aware; space-separated
+  terms are ANDed), `↑`/`↓` or `Ctrl-P`/`Ctrl-N` to move, `PgUp`/`PgDn` to
+  page, `Enter` to select. `Esc` switches to Normal mode (`j`/`k` move,
+  `i`/`a` edit); `Esc` or `q` in Normal mode, and `Ctrl-C`, cancel.
+  `shoka rm` uses the same picker.
 - `shoka tui [--tag …]` — same as bare `shoka`, with explicit args.
 - `shoka <anything-else>` — passes through to the binary
   unchanged (`shoka clone <url>`, `shoka list`, `shoka exec …`,
@@ -243,7 +244,6 @@ root = "~/src"
 | `status_cache_ttl_secs` | `60` | How long a cached per-repo status snapshot is considered fresh. |
 | `tui_refresh_ms` | `250` | TUI redraw interval in milliseconds. |
 | `own_owners` | `[]` | Owners treated as "yours". When non-empty the TUI starts in mine-only mode and `m` toggles to the full shelf; empty hides the toggle. |
-| `cd_page_size` | `15` | Rows the `shoka cd` fuzzy picker shows at once. Floored at 1. |
 
 #### `[global.shell]`
 
@@ -303,7 +303,6 @@ update_check_interval = "24h"
 
 [global.ui]
 own_owners = ["yukimemi"]
-cd_page_size = 15
 
 [global.shell]
 cd_command_name = "s"
