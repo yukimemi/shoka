@@ -157,6 +157,9 @@ Behavior of the installed function:
   terms are ANDed), `↑`/`↓` or `Ctrl-P`/`Ctrl-N` to move, `PgUp`/`PgDn` to
   page, `Enter` to select. `Esc` switches to Normal mode (`j`/`k` move,
   `i`/`a` edit); `Esc` or `q` in Normal mode, and `Ctrl-C`, cancel.
+  On terminals at least 60 columns wide, the path preview shows the selected
+  checkout's tail; use `Shift-Up`/`Shift-Down` to scroll through the full path
+  and `Ctrl-O` to toggle the preview.
   `shoka rm` uses the same picker.
 - `shoka tui [--tag …]` — same as bare `shoka`, with explicit args.
 - `shoka <anything-else>` — passes through to the binary

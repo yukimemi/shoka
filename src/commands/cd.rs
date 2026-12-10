@@ -30,16 +30,17 @@
 //! produces a clear shoka error rather than the shell's confusing
 //! `cd: No such file or directory`.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use owo_colors::OwoColorize;
 
 use kiri_tui::{
     Options,
-    kiri_core::{CandidateInput, MatcherMode, SessionOptions},
+    kiri_core::{CandidateInput, MatcherMode, Preview, SessionOptions},
     select,
 };
+use unicode_width::UnicodeWidthChar;
 
 use crate::cli::CdArgs;
 use crate::commands::ShokaContext;
@@ -272,39 +273,10 @@ pub(crate) async fn fuzzy_pick<'a>(candidates: &[&'a Repo], prompt: &str) -> Res
         bail!("nothing to pick — candidate list is empty");
     }
 
-    // The candidate value carries the index into `candidates`, so the
-    // chosen row maps back without comparing display strings.
-    let items: Vec<CandidateInput> = candidates
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let text = match r.path.as_deref() {
-                Some(p) => format!("{}  →  {}", r.slug(), tilde_shorten(p)),
-                None => r.slug(),
-            };
-            CandidateInput::new(text, i.to_le_bytes().to_vec())
-        })
-        .collect();
-
-    // Slugs are ASCII; skip the Migemo dictionary load. Rank by score,
-    // and keep shelf order for ties and for the empty query.
-    let session = SessionOptions {
-        matcher: MatcherMode::Fuzzy,
-        sort: "score:desc, index:asc".parse().expect("valid sort order"),
-        empty_query_sort: "index:asc".parse().expect("valid sort order"),
-        limit: None,
-        ..Default::default()
-    };
-    let outcome = select(
-        items,
-        session,
-        Options {
-            prompt: Some(prompt.to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    .context("repo selection failed")?;
+    let (items, session, options) = picker_inputs(candidates, prompt);
+    let outcome = select(items, session, options)
+        .await
+        .context("repo selection failed")?;
     let Some(picked) = outcome.accepted.and_then(|mut v| v.pop()) else {
         bail!("repo selection cancelled");
     };
@@ -328,6 +300,79 @@ pub(crate) async fn fuzzy_pick<'a>(candidates: &[&'a Repo], prompt: &str) -> Res
         detail.map_or_else(String::new, |path| format!("  {path}"))
     );
     Ok(chosen)
+}
+
+fn picker_inputs(
+    candidates: &[&Repo],
+    prompt: &str,
+) -> (Vec<CandidateInput>, SessionOptions, Options) {
+    let mut details = Vec::with_capacity(candidates.len());
+    let items = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, repo)| {
+            let slug = repo.slug();
+            let text = if let Some(path) = repo.path.as_deref() {
+                let path = tilde_shorten(path);
+                let text = format!("{slug}  →  {path}");
+                details.push(path);
+                text
+            } else {
+                details.push(slug.clone());
+                slug
+            };
+            CandidateInput::new(text, i.to_le_bytes().to_vec())
+        })
+        .collect();
+
+    let session = SessionOptions {
+        matcher: MatcherMode::FuzzyMigemo,
+        sort: "score:desc, index:asc".parse().expect("valid sort order"),
+        empty_query_sort: "index:asc".parse().expect("valid sort order"),
+        limit: None,
+        ..Default::default()
+    };
+    let options = Options {
+        prompt: Some(prompt.to_owned()),
+        preview: Some(true),
+        preview_provider: Some(Arc::new(move |value, _| {
+            let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
+            checkout_preview(&details[index])
+        })),
+        ..Default::default()
+    };
+    (items, session, options)
+}
+
+fn checkout_preview(path: &str) -> Preview {
+    // kiri 0.6 clips preview lines rather than wrapping them. Its smallest
+    // visible pane is 30 columns, including borders and line numbers.
+    // Wrap conservatively and focus the tail so distinct checkout names
+    // are immediately visible; Shift-Up/Down exposes the rest.
+    const WIDTH: usize = 20;
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut width = 0;
+    for (i, ch) in path.char_indices() {
+        let cells = if ch == '\t' {
+            4
+        } else {
+            ch.width().unwrap_or(1)
+        };
+        if width + cells > WIDTH {
+            lines.push(path[start..i].to_owned());
+            start = i;
+            width = 0;
+        }
+        width += cells;
+    }
+    lines.push(path[start..].to_owned());
+    Preview {
+        start_line: 1,
+        focus: Some(lines.len() as u32),
+        lines,
+        ..Default::default()
+    }
 }
 
 /// Render `p` with the user's home dir collapsed to `~`. Falls back
@@ -372,6 +417,56 @@ mod tests {
 
     fn r_owned(owner: &str, name: &str) -> Repo {
         Repo::new("github.com", owner, name)
+    }
+
+    #[tokio::test]
+    async fn picker_matches_romanized_checkout_path() {
+        use kiri_tui::kiri_core::{ProviderEvent, Session};
+
+        let mut japanese = r("project");
+        japanese.path = Some("/checkouts/議事録".into());
+        let other = r("other");
+        let (items, mut options, _) = picker_inputs(&[&japanese, &other], "cd to");
+        options.query = "giji".into();
+        let (session, input) = Session::start(options);
+        let mut snapshots = session.subscribe();
+        for item in items {
+            input.send(ProviderEvent::Candidate(item)).await.unwrap();
+        }
+        drop(input);
+        let snapshot = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            snapshots.wait_for(|s| !s.discovering && !s.matching),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(snapshot.results.len(), 1);
+        assert_eq!(snapshot.results[0].candidate.value, 0usize.to_le_bytes());
+    }
+
+    #[test]
+    fn preview_reveals_distinct_long_checkout_paths() {
+        use unicode_width::UnicodeWidthStr;
+
+        let prefix = format!("/checkouts/{}/", "共通".repeat(50));
+        let mut first = r("project");
+        first.path = Some(format!("{prefix}first").into());
+        let mut second = r("project");
+        second.path = Some(format!("{prefix}second").into());
+        let (items, _, options) = picker_inputs(&[&first, &second], "remove");
+        let provider = options.preview_provider.unwrap();
+        for (item, suffix) in items.iter().zip(["first", "second"]) {
+            let preview = provider(&item.value, Default::default());
+            assert_eq!(preview.lines.concat(), format!("{prefix}{suffix}"));
+            assert!(preview.lines.iter().all(|line| line.width() <= 20));
+            assert!(
+                preview.lines[preview.lines.len() - 2..]
+                    .concat()
+                    .ends_with(suffix)
+            );
+            assert_eq!(preview.focus, Some(preview.lines.len() as u32));
+        }
     }
 
     #[tokio::test]
