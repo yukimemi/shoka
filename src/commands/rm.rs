@@ -51,10 +51,9 @@ pub async fn run(ctx: &ShokaContext, args: RmArgs) -> Result<()> {
         );
     }
 
-    let page_size = resolved.ui.cd_page_size;
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint, page_size)?,
-        None => fuzzy_pick(&tag_filtered, "remove:", page_size)?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint).await?,
+        None => fuzzy_pick(&tag_filtered, "remove").await?,
     };
 
     // Capture the chosen repo's identity + resolved path as owned

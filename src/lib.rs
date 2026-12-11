@@ -8,7 +8,6 @@ pub mod config;
 pub mod gh;
 pub mod git_status;
 pub mod paths;
-pub(crate) mod picker;
 pub mod remote;
 pub mod state;
 pub(crate) mod theme;

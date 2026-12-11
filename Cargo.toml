@@ -73,11 +73,13 @@ gix = { version = "0.91.0", default-features = false, features = [
 walkdir = "2.5.1"
 
 # TUI (Phase 2 dashboard). nucleo carries the fuzzy-match algorithm
-# only — inquire still handles the CLI single-shot pickers (`cd` no-arg
-# etc.); nucleo lives entirely inside the ratatui app.
+# only — `cd` / `rm` pickers use kiri-tui; inquire handles prompts
+# (clone/import); nucleo lives inside the dashboard.
 ratatui = "0.30.2"
 crossterm = "0.29"
 nucleo = "0.5"
+# Embeddable fuzzy picker (Migemo search, Vim modes) behind `shoka cd` / `rm`.
+kiri-tui = "0.6.0"
 octocrab = "0.55.2"
 kaishin = "0.7.5"
 open = "5.4.5"

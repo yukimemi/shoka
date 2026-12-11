@@ -9,7 +9,7 @@
 //!   stdout. The shell wrapper installed by `shoka init-shell`
 //!   creates a temp file, points the env var at it, runs shoka, and
 //!   reads the temp file back to do the `cd`. The picker UI draws on
-//!   stderr's alternate screen ([`crate::picker`]), so it never
+//!   stderr's alternate screen (via `kiri-tui`), so it never
 //!   touches the stdout the path might otherwise be captured from.
 //! - **stdout (manual contract)** — when the env var is unset, the
 //!   path is printed to stdout. Useful when invoking `shoka cd`
@@ -30,12 +30,17 @@
 //! produces a clear shoka error rather than the shell's confusing
 //! `cd: No such file or directory`.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use owo_colors::OwoColorize;
 
-use crate::picker::{self, Item};
+use kiri_tui::{
+    Options,
+    kiri_core::{CandidateInput, MatcherMode, Preview, SessionOptions},
+    select,
+};
+use unicode_width::UnicodeWidthChar;
 
 use crate::cli::CdArgs;
 use crate::commands::ShokaContext;
@@ -68,10 +73,9 @@ pub async fn run(ctx: &ShokaContext, args: CdArgs) -> Result<()> {
         );
     }
 
-    let page_size = resolved.ui.cd_page_size;
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint, page_size)?,
-        None => fuzzy_pick(&tag_filtered, "cd to:", page_size)?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint).await?,
+        None => fuzzy_pick(&tag_filtered, "cd to").await?,
     };
 
     let path = resolved.clone_path_for_one(chosen)?;
@@ -231,11 +235,7 @@ fn hex_upper(nibble: u8) -> char {
 /// Match `hint` against the candidate slugs (case-insensitive
 /// substring). One hit ⇒ return it directly. Multiple ⇒ open a
 /// fuzzy picker pre-seeded with the narrowed set. Zero ⇒ error out.
-pub(crate) fn choose_by_hint<'a>(
-    candidates: &[&'a Repo],
-    hint: &str,
-    page_size: usize,
-) -> Result<&'a Repo> {
+pub(crate) async fn choose_by_hint<'a>(candidates: &[&'a Repo], hint: &str) -> Result<&'a Repo> {
     let hint_lc = hint.to_lowercase();
     let matches: Vec<&'a Repo> = candidates
         .iter()
@@ -249,17 +249,13 @@ pub(crate) fn choose_by_hint<'a>(
              try `shoka list` to see what's there"
         ),
         1 => Ok(matches[0]),
-        _ => fuzzy_pick(
-            &matches,
-            &format!("multiple matches for `{hint}`:"),
-            page_size,
-        ),
+        _ => fuzzy_pick(&matches, &format!("multiple matches for `{hint}`")).await,
     }
 }
 
-/// Fuzzy-select among `candidates` with the shared [`crate::picker`]
-/// (nucleo scoring, ratatui card, one buffered write per frame) and
-/// return the chosen [`Repo`] reference directly.
+/// Fuzzy-select among `candidates` with [`kiri_tui`] (Migemo-capable
+/// fuzzy search, Vim Normal/Insert modes, one buffered write per frame)
+/// and return the chosen [`Repo`] reference directly.
 ///
 /// Each row renders as `slug` plus, when the entry has a path
 /// override (`shoka import` for repos cloned with a non-default
@@ -267,34 +263,35 @@ pub(crate) fn choose_by_hint<'a>(
 /// with `$HOME` tilde-shortened. Path-less entries (laid out by
 /// `shoka clone` against the configured layout) render slug only.
 ///
-/// `page_size` is the number of rows shown at once, sourced from
-/// `[global.ui].cd_page_size` (floored at 1 by the config resolver).
-pub(crate) fn fuzzy_pick<'a>(
-    candidates: &[&'a Repo],
-    prompt: &str,
-    page_size: usize,
-) -> Result<&'a Repo> {
+/// The picker draws on stderr's alternate screen, never stdout, so
+/// `$(shoka cd)` keeps a byte-clean stdout. It fills the terminal; the
+/// number of visible rows follows the window height.
+pub(crate) async fn fuzzy_pick<'a>(candidates: &[&'a Repo], prompt: &str) -> Result<&'a Repo> {
     if candidates.is_empty() {
         // Defensive: callers already filter to non-empty, but in case
         // a future caller forgets, surface the empty-case explicitly.
         bail!("nothing to pick — candidate list is empty");
     }
 
-    let items = candidates
-        .iter()
-        .map(|r| Item {
-            label: r.slug(),
-            detail: r.path.as_deref().map(tilde_shorten),
-        })
-        .collect();
-    let Some(idx) = picker::pick(prompt, items, page_size)? else {
+    let (items, session, options) = picker_inputs(candidates, prompt);
+    let outcome = select(items, session, options)
+        .await
+        .context("repo selection failed")?;
+    let Some(picked) = outcome.accepted.and_then(|mut v| v.pop()) else {
         bail!("repo selection cancelled");
     };
-    let chosen = candidates[idx];
+    let index = usize::from_le_bytes(
+        picked
+            .value
+            .as_slice()
+            .try_into()
+            .context("picker returned an unknown candidate")?,
+    );
+    let chosen = candidates[index];
     let detail = chosen.path.as_deref().map(tilde_shorten);
 
-    // The alt screen leaves nothing behind, so echo the choice the way
-    // the old prompt did — a line in scrollback saying where we went.
+    // The alt screen leaves nothing behind, so echo the choice — a
+    // line in scrollback saying where we went.
     eprintln!(
         "{} {} {}{}",
         "✔".green(),
@@ -303,6 +300,79 @@ pub(crate) fn fuzzy_pick<'a>(
         detail.map_or_else(String::new, |path| format!("  {path}"))
     );
     Ok(chosen)
+}
+
+fn picker_inputs(
+    candidates: &[&Repo],
+    prompt: &str,
+) -> (Vec<CandidateInput>, SessionOptions, Options) {
+    let mut details = Vec::with_capacity(candidates.len());
+    let items = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, repo)| {
+            let slug = repo.slug();
+            let text = if let Some(path) = repo.path.as_deref() {
+                let path = tilde_shorten(path);
+                let text = format!("{slug}  →  {path}");
+                details.push(path);
+                text
+            } else {
+                details.push(slug.clone());
+                slug
+            };
+            CandidateInput::new(text, i.to_le_bytes().to_vec())
+        })
+        .collect();
+
+    let session = SessionOptions {
+        matcher: MatcherMode::FuzzyMigemo,
+        sort: "score:desc, index:asc".parse().expect("valid sort order"),
+        empty_query_sort: "index:asc".parse().expect("valid sort order"),
+        limit: None,
+        ..Default::default()
+    };
+    let options = Options {
+        prompt: Some(prompt.to_owned()),
+        preview: Some(true),
+        preview_provider: Some(Arc::new(move |value, _| {
+            let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
+            checkout_preview(&details[index])
+        })),
+        ..Default::default()
+    };
+    (items, session, options)
+}
+
+fn checkout_preview(path: &str) -> Preview {
+    // kiri 0.6 clips preview lines rather than wrapping them. Its smallest
+    // visible pane is 30 columns, including borders and line numbers.
+    // Wrap conservatively and focus the tail so distinct checkout names
+    // are immediately visible; Shift-Up/Down exposes the rest.
+    const WIDTH: usize = 20;
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut width = 0;
+    for (i, ch) in path.char_indices() {
+        let cells = if ch == '\t' {
+            4
+        } else {
+            ch.width().unwrap_or(1)
+        };
+        if width + cells > WIDTH {
+            lines.push(path[start..i].to_owned());
+            start = i;
+            width = 0;
+        }
+        width += cells;
+    }
+    lines.push(path[start..].to_owned());
+    Preview {
+        start_line: 1,
+        focus: Some(lines.len() as u32),
+        lines,
+        ..Default::default()
+    }
 }
 
 /// Render `p` with the user's home dir collapsed to `~`. Falls back
@@ -349,27 +419,79 @@ mod tests {
         Repo::new("github.com", owner, name)
     }
 
+    #[tokio::test]
+    async fn picker_matches_romanized_checkout_path() {
+        use kiri_tui::kiri_core::{ProviderEvent, Session};
+
+        let mut japanese = r("project");
+        japanese.path = Some("/checkouts/議事録".into());
+        let other = r("other");
+        let (items, mut options, _) = picker_inputs(&[&japanese, &other], "cd to");
+        options.query = "giji".into();
+        let (session, input) = Session::start(options);
+        let mut snapshots = session.subscribe();
+        for item in items {
+            input.send(ProviderEvent::Candidate(item)).await.unwrap();
+        }
+        drop(input);
+        let snapshot = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            snapshots.wait_for(|s| !s.discovering && !s.matching),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(snapshot.results.len(), 1);
+        assert_eq!(snapshot.results[0].candidate.value, 0usize.to_le_bytes());
+    }
+
     #[test]
-    fn hint_filters_to_substring_case_insensitive() {
+    fn preview_reveals_distinct_long_checkout_paths() {
+        use unicode_width::UnicodeWidthStr;
+
+        let prefix = format!("/checkouts/{}/", "共通".repeat(50));
+        let mut first = r("project");
+        first.path = Some(format!("{prefix}first").into());
+        let mut second = r("project");
+        second.path = Some(format!("{prefix}second").into());
+        let (items, _, options) = picker_inputs(&[&first, &second], "remove");
+        let provider = options.preview_provider.unwrap();
+        for (item, suffix) in items.iter().zip(["first", "second"]) {
+            let preview = provider(&item.value, Default::default());
+            assert_eq!(preview.lines.concat(), format!("{prefix}{suffix}"));
+            assert!(preview.lines.iter().all(|line| line.width() <= 20));
+            assert!(
+                preview.lines[preview.lines.len() - 2..]
+                    .concat()
+                    .ends_with(suffix)
+            );
+            assert_eq!(preview.focus, Some(preview.lines.len() as u32));
+        }
+    }
+
+    #[tokio::test]
+    async fn hint_filters_to_substring_case_insensitive() {
         let a = r("shoka");
         let b = r("renri");
         let c = r("kanade");
         let candidates: Vec<&Repo> = vec![&a, &b, &c];
 
         // Unique substring match → returns the unique candidate.
-        let picked = choose_by_hint(&candidates, "ren", 15).unwrap();
+        let picked = choose_by_hint(&candidates, "ren").await.unwrap();
         assert_eq!(picked.name, "renri");
 
         // Case-insensitive — uppercase hint still matches.
-        let picked = choose_by_hint(&candidates, "RENRI", 15).unwrap();
+        let picked = choose_by_hint(&candidates, "RENRI").await.unwrap();
         assert_eq!(picked.name, "renri");
     }
 
-    #[test]
-    fn hint_with_zero_matches_errors_cleanly() {
+    #[tokio::test]
+    async fn hint_with_zero_matches_errors_cleanly() {
         let a = r("shoka");
         let candidates: Vec<&Repo> = vec![&a];
-        let err = choose_by_hint(&candidates, "no-such-thing", 15).unwrap_err();
+        let err = choose_by_hint(&candidates, "no-such-thing")
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("no repos on the shelf match"),
@@ -377,15 +499,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hint_substring_matches_owner_or_host() {
+    #[tokio::test]
+    async fn hint_substring_matches_owner_or_host() {
         // The hint matches against the full slug, not just the name —
         // so a hint that matches by owner works too. Useful when the
         // user remembers "the rust-org one" but not the project name.
         let a = r_owned("rust-org", "alpha");
         let b = r_owned("other-org", "beta");
         let candidates: Vec<&Repo> = vec![&a, &b];
-        let picked = choose_by_hint(&candidates, "rust-org", 15).unwrap();
+        let picked = choose_by_hint(&candidates, "rust-org").await.unwrap();
         assert_eq!(picked.name, "alpha");
     }
 
