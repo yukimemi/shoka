@@ -256,7 +256,7 @@ How the `shoka cd` / `shoka rm` picker matches and orders repos.
 | :--- | :--- | :--- |
 | `matcher` | `"fuzzy_migemo"` | `fuzzy`, `exact`, `migemo`, `regex`, `fuzzy_migemo` or `exact_migemo`. |
 | `case_sensitive` | `"smart"` | `smart`, `ignore` or `respect`. |
-| `sort` | `"score:desc, index:asc"` | Order of matches. `index` is shelf order; other keys are kiri's sort keys (`alphabetical`, `recency`, …). |
+| `sort` | `"score:desc, index:asc"` | Order of matches. Usable keys: `score`, `alphabetical`, `length` and `index` (shelf order). History- and file-based keys such as `recency` or `size` have no data in this picker. |
 | `empty_query_sort` | `"index:asc"` | Order shown before anything is typed. |
 | `initial_mode` | `"insert"` | `insert` (type right away) or `normal` (Vim-style navigation first). |
 

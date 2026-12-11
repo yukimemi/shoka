@@ -252,7 +252,8 @@ pub struct PickerConfig {
     pub matcher: MatcherMode,
     /// `smart`, `ignore` or `respect`.
     pub case_sensitive: CaseSensitivity,
-    /// Order of matches, e.g. `"score:desc, index:asc"` (`index` = shelf order).
+    /// Order of matches, e.g. `"score:desc, index:asc"`. Usable keys:
+    /// `score`, `alphabetical`, `length`, `index` (shelf order).
     pub sort: SortOrder,
     /// Order shown before anything is typed.
     pub empty_query_sort: SortOrder,
@@ -1532,6 +1533,7 @@ exec_concurrency = 32
         };
         let defaults = UiConfig::default().picker;
         assert_eq!(defaults.matcher, MatcherMode::FuzzyMigemo);
+        assert_eq!(defaults.case_sensitive, CaseSensitivity::Smart);
         assert_eq!(defaults.initial_mode, PickerMode::Insert);
 
         let cfg = load(
