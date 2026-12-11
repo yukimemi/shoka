@@ -36,8 +36,8 @@ use anyhow::{Context, Result, bail};
 use owo_colors::OwoColorize;
 
 use kiri_tui::{
-    Options,
-    kiri_core::{CandidateInput, MatcherMode, Preview, SessionOptions},
+    InputMode, Options,
+    kiri_core::{CandidateInput, Preview, SessionOptions},
     select,
 };
 use unicode_width::UnicodeWidthChar;
@@ -46,6 +46,7 @@ use crate::cli::CdArgs;
 use crate::commands::ShokaContext;
 #[cfg(test)]
 use crate::config::ShokaConfig;
+use crate::config::{PickerConfig, PickerMode};
 use crate::state::{Repo, Shelf};
 
 /// Env var the shell wrapper uses to receive the resolved path
@@ -74,8 +75,8 @@ pub async fn run(ctx: &ShokaContext, args: CdArgs) -> Result<()> {
     }
 
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint).await?,
-        None => fuzzy_pick(&tag_filtered, "cd to").await?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker).await?,
+        None => fuzzy_pick(&tag_filtered, "cd to", &resolved.ui.picker).await?,
     };
 
     let path = resolved.clone_path_for_one(chosen)?;
@@ -235,7 +236,11 @@ fn hex_upper(nibble: u8) -> char {
 /// Match `hint` against the candidate slugs (case-insensitive
 /// substring). One hit ⇒ return it directly. Multiple ⇒ open a
 /// fuzzy picker pre-seeded with the narrowed set. Zero ⇒ error out.
-pub(crate) async fn choose_by_hint<'a>(candidates: &[&'a Repo], hint: &str) -> Result<&'a Repo> {
+pub(crate) async fn choose_by_hint<'a>(
+    candidates: &[&'a Repo],
+    hint: &str,
+    picker: &PickerConfig,
+) -> Result<&'a Repo> {
     let hint_lc = hint.to_lowercase();
     let matches: Vec<&'a Repo> = candidates
         .iter()
@@ -249,7 +254,7 @@ pub(crate) async fn choose_by_hint<'a>(candidates: &[&'a Repo], hint: &str) -> R
              try `shoka list` to see what's there"
         ),
         1 => Ok(matches[0]),
-        _ => fuzzy_pick(&matches, &format!("multiple matches for `{hint}`")).await,
+        _ => fuzzy_pick(&matches, &format!("multiple matches for `{hint}`"), picker).await,
     }
 }
 
@@ -266,14 +271,18 @@ pub(crate) async fn choose_by_hint<'a>(candidates: &[&'a Repo], hint: &str) -> R
 /// The picker draws on stderr's alternate screen, never stdout, so
 /// `$(shoka cd)` keeps a byte-clean stdout. It fills the terminal; the
 /// number of visible rows follows the window height.
-pub(crate) async fn fuzzy_pick<'a>(candidates: &[&'a Repo], prompt: &str) -> Result<&'a Repo> {
+pub(crate) async fn fuzzy_pick<'a>(
+    candidates: &[&'a Repo],
+    prompt: &str,
+    picker: &PickerConfig,
+) -> Result<&'a Repo> {
     if candidates.is_empty() {
         // Defensive: callers already filter to non-empty, but in case
         // a future caller forgets, surface the empty-case explicitly.
         bail!("nothing to pick — candidate list is empty");
     }
 
-    let (items, session, options) = picker_inputs(candidates, prompt);
+    let (items, session, options) = picker_inputs(candidates, prompt, picker);
     let outcome = select(items, session, options)
         .await
         .context("repo selection failed")?;
@@ -305,6 +314,7 @@ pub(crate) async fn fuzzy_pick<'a>(candidates: &[&'a Repo], prompt: &str) -> Res
 fn picker_inputs(
     candidates: &[&Repo],
     prompt: &str,
+    picker: &PickerConfig,
 ) -> (Vec<CandidateInput>, SessionOptions, Options) {
     let mut details = Vec::with_capacity(candidates.len());
     let items = candidates
@@ -326,14 +336,19 @@ fn picker_inputs(
         .collect();
 
     let session = SessionOptions {
-        matcher: MatcherMode::FuzzyMigemo,
-        sort: "score:desc, index:asc".parse().expect("valid sort order"),
-        empty_query_sort: "index:asc".parse().expect("valid sort order"),
+        matcher: picker.matcher,
+        case_sensitive: picker.case_sensitive,
+        sort: picker.sort.clone(),
+        empty_query_sort: picker.empty_query_sort.clone(),
         limit: None,
         ..Default::default()
     };
     let options = Options {
         prompt: Some(prompt.to_owned()),
+        initial_mode: match picker.initial_mode {
+            PickerMode::Insert => InputMode::Insert,
+            PickerMode::Normal => InputMode::Normal,
+        },
         preview: Some(true),
         preview_provider: Some(Arc::new(move |value, _| {
             let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
@@ -426,7 +441,8 @@ mod tests {
         let mut japanese = r("project");
         japanese.path = Some("/checkouts/議事録".into());
         let other = r("other");
-        let (items, mut options, _) = picker_inputs(&[&japanese, &other], "cd to");
+        let (items, mut options, _) =
+            picker_inputs(&[&japanese, &other], "cd to", &PickerConfig::default());
         options.query = "giji".into();
         let (session, input) = Session::start(options);
         let mut snapshots = session.subscribe();
@@ -454,7 +470,8 @@ mod tests {
         first.path = Some(format!("{prefix}first").into());
         let mut second = r("project");
         second.path = Some(format!("{prefix}second").into());
-        let (items, _, options) = picker_inputs(&[&first, &second], "remove");
+        let (items, _, options) =
+            picker_inputs(&[&first, &second], "remove", &PickerConfig::default());
         let provider = options.preview_provider.unwrap();
         for (item, suffix) in items.iter().zip(["first", "second"]) {
             let preview = provider(&item.value, Default::default());
@@ -477,11 +494,15 @@ mod tests {
         let candidates: Vec<&Repo> = vec![&a, &b, &c];
 
         // Unique substring match → returns the unique candidate.
-        let picked = choose_by_hint(&candidates, "ren").await.unwrap();
+        let picked = choose_by_hint(&candidates, "ren", &PickerConfig::default())
+            .await
+            .unwrap();
         assert_eq!(picked.name, "renri");
 
         // Case-insensitive — uppercase hint still matches.
-        let picked = choose_by_hint(&candidates, "RENRI").await.unwrap();
+        let picked = choose_by_hint(&candidates, "RENRI", &PickerConfig::default())
+            .await
+            .unwrap();
         assert_eq!(picked.name, "renri");
     }
 
@@ -489,7 +510,7 @@ mod tests {
     async fn hint_with_zero_matches_errors_cleanly() {
         let a = r("shoka");
         let candidates: Vec<&Repo> = vec![&a];
-        let err = choose_by_hint(&candidates, "no-such-thing")
+        let err = choose_by_hint(&candidates, "no-such-thing", &PickerConfig::default())
             .await
             .unwrap_err();
         let msg = err.to_string();
@@ -507,7 +528,9 @@ mod tests {
         let a = r_owned("rust-org", "alpha");
         let b = r_owned("other-org", "beta");
         let candidates: Vec<&Repo> = vec![&a, &b];
-        let picked = choose_by_hint(&candidates, "rust-org").await.unwrap();
+        let picked = choose_by_hint(&candidates, "rust-org", &PickerConfig::default())
+            .await
+            .unwrap();
         assert_eq!(picked.name, "alpha");
     }
 
