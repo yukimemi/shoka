@@ -80,7 +80,7 @@ crossterm = "0.29"
 nucleo = "0.5"
 # Embeddable fuzzy picker (Migemo search, Vim modes) behind `shoka cd` / `rm`.
 kiri-tui = "0.6.0"
-octocrab = "0.55.2"
+octocrab = "0.55.3"
 kaishin = "0.7.5"
 open = "5.4.5"
 
