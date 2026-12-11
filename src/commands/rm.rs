@@ -52,8 +52,8 @@ pub async fn run(ctx: &ShokaContext, args: RmArgs) -> Result<()> {
     }
 
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint).await?,
-        None => fuzzy_pick(&tag_filtered, "remove").await?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker).await?,
+        None => fuzzy_pick(&tag_filtered, "remove", &resolved.ui.picker).await?,
     };
 
     // Capture the chosen repo's identity + resolved path as owned

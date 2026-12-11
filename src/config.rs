@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
+use kiri_tui::kiri_core::{CaseSensitivity, MatcherMode, SortOrder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use teravars::{Engine, discover_config_files, load_merged, system_context};
@@ -217,6 +218,8 @@ pub struct UiConfig {
     /// is non-empty and offers `m` to toggle back to the full shelf;
     /// empty = no default filter and the toggle is hidden.
     pub own_owners: Vec<String>,
+    /// The `shoka cd` / `shoka rm` fuzzy picker.
+    pub picker: PickerConfig,
 }
 
 impl Default for UiConfig {
@@ -225,6 +228,46 @@ impl Default for UiConfig {
             status_cache_ttl_secs: 60,
             tui_refresh_ms: 250,
             own_owners: Vec::new(),
+            picker: PickerConfig::default(),
+        }
+    }
+}
+
+/// Which mode the picker opens in (Vim-style: type immediately, or
+/// navigate first).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PickerMode {
+    #[default]
+    Insert,
+    Normal,
+}
+
+/// `[global.ui.picker]` — how the `shoka cd` / `shoka rm` picker
+/// matches and orders repos. Unset keys keep the defaults below.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PickerConfig {
+    /// `fuzzy`, `exact`, `migemo`, `regex`, `fuzzy_migemo` or `exact_migemo`.
+    pub matcher: MatcherMode,
+    /// `smart`, `ignore` or `respect`.
+    pub case_sensitive: CaseSensitivity,
+    /// Order of matches, e.g. `"score:desc, index:asc"` (`index` = shelf order).
+    pub sort: SortOrder,
+    /// Order shown before anything is typed.
+    pub empty_query_sort: SortOrder,
+    /// `insert` or `normal`.
+    pub initial_mode: PickerMode,
+}
+
+impl Default for PickerConfig {
+    fn default() -> Self {
+        Self {
+            matcher: MatcherMode::FuzzyMigemo,
+            case_sensitive: CaseSensitivity::Smart,
+            sort: "score:desc, index:asc".parse().expect("valid sort order"),
+            empty_query_sort: "index:asc".parse().expect("valid sort order"),
+            initial_mode: PickerMode::Insert,
         }
     }
 }
@@ -859,6 +902,13 @@ root = "~/src"
 # # launches in mine-only mode and `m` toggles between mine and all.
 # own_owners = ["yukimemi"]
 
+# [global.ui.picker]            # the `shoka cd` / `shoka rm` picker
+# matcher = "fuzzy_migemo"      # fuzzy | exact | migemo | regex | fuzzy_migemo | exact_migemo
+# case_sensitive = "smart"      # smart | ignore | respect
+# sort = "score:desc, index:asc"
+# empty_query_sort = "index:asc"
+# initial_mode = "insert"       # insert | normal
+
 # [global.shell]
 # cd_command_name = "s"
 
@@ -1467,6 +1517,48 @@ exec_concurrency = 32
             err.to_string().contains("root"),
             "error should mention the missing root: {err}"
         );
+    }
+
+    #[test]
+    fn picker_section_overrides_defaults_and_rejects_bad_values() {
+        let load = |body: &str| {
+            let tmp = TempDir::new().unwrap();
+            fs::write(
+                tmp.path().join("config.toml"),
+                format!("[global]\nroot = \"/r\"\n\n[global.ui.picker]\n{body}"),
+            )
+            .unwrap();
+            ShokaConfig::load(&paths_at(tmp.path()))
+        };
+        let defaults = UiConfig::default().picker;
+        assert_eq!(defaults.matcher, MatcherMode::FuzzyMigemo);
+        assert_eq!(defaults.initial_mode, PickerMode::Insert);
+
+        let cfg = load(
+            "matcher = \"exact\"\ncase_sensitive = \"respect\"\n\
+             sort = \"alphabetical:asc\"\ninitial_mode = \"normal\"\n",
+        )
+        .expect("load");
+        let picker = cfg.resolve(None).expect("resolve").ui.picker;
+        assert_eq!(picker.matcher, MatcherMode::Exact);
+        assert_eq!(picker.case_sensitive, CaseSensitivity::Respect);
+        assert_eq!(picker.sort, "alphabetical:asc".parse().unwrap());
+        assert_eq!(picker.empty_query_sort, defaults.empty_query_sort);
+        assert_eq!(picker.initial_mode, PickerMode::Normal);
+
+        assert!(load("matcher = \"bogus\"\n").is_err());
+        assert!(load("sort = \"nope:desc\"\n").is_err());
+    }
+
+    #[test]
+    fn retired_cd_page_size_key_still_loads() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join("config.toml"),
+            "[global]\nroot = \"/r\"\n\n[global.ui]\ncd_page_size = 30\n",
+        )
+        .unwrap();
+        assert!(ShokaConfig::load(&paths_at(tmp.path())).is_ok());
     }
 
     #[test]

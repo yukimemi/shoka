@@ -248,6 +248,18 @@ root = "~/src"
 | `tui_refresh_ms` | `250` | TUI redraw interval in milliseconds. |
 | `own_owners` | `[]` | Owners treated as "yours". When non-empty the TUI starts in mine-only mode and `m` toggles to the full shelf; empty hides the toggle. |
 
+#### `[global.ui.picker]`
+
+How the `shoka cd` / `shoka rm` picker matches and orders repos.
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `matcher` | `"fuzzy_migemo"` | `fuzzy`, `exact`, `migemo`, `regex`, `fuzzy_migemo` or `exact_migemo`. |
+| `case_sensitive` | `"smart"` | `smart`, `ignore` or `respect`. |
+| `sort` | `"score:desc, index:asc"` | Order of matches. `index` is shelf order; other keys are kiri's sort keys (`alphabetical`, `recency`, …). |
+| `empty_query_sort` | `"index:asc"` | Order shown before anything is typed. |
+| `initial_mode` | `"insert"` | `insert` (type right away) or `normal` (Vim-style navigation first). |
+
 #### `[global.shell]`
 
 | Key | Default | Description |
