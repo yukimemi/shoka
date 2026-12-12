@@ -30,6 +30,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use kiri_tui::kiri_core::{CaseSensitivity, MatcherMode, SortOrder};
+use kiri_tui::{Theme, ThemeConfig, ThemePreset};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use teravars::{Engine, discover_config_files, load_merged, system_context};
@@ -259,6 +260,18 @@ pub struct PickerConfig {
     pub empty_query_sort: SortOrder,
     /// `insert` or `normal`.
     pub initial_mode: PickerMode,
+    /// `[global.ui.picker.theme]`: a preset plus optional `#rrggbb` color
+    /// overrides. Unset: `catppuccin-mocha`, the dashboard's palette.
+    pub theme: ThemeConfig,
+}
+
+impl PickerConfig {
+    /// The picker's colors: the configured preset, or Catppuccin Mocha.
+    pub fn theme(&self) -> Result<Theme> {
+        self.theme
+            .theme_or(ThemePreset::CatppuccinMocha)
+            .context("invalid [global.ui.picker.theme]")
+    }
 }
 
 impl Default for PickerConfig {
@@ -269,6 +282,7 @@ impl Default for PickerConfig {
             sort: "score:desc, index:asc".parse().expect("valid sort order"),
             empty_query_sort: "index:asc".parse().expect("valid sort order"),
             initial_mode: PickerMode::Insert,
+            theme: ThemeConfig::default(),
         }
     }
 }
@@ -667,7 +681,11 @@ impl ShokaConfig {
             // and tokio::JoinSet sizing, where 0 typically panics or
             // deadlocks. 1 is the smallest safe sequential value.
             exec_concurrency: prof.exec_concurrency.unwrap_or(g.exec_concurrency).max(1),
-            ui: g.ui.clone(),
+            ui: {
+                // Fail at load, not when the picker opens.
+                g.ui.picker.theme()?;
+                g.ui.clone()
+            },
             shell: g.shell.clone(),
             // Mirror the exec_concurrency reasoning: a configured
             // `parallel_repos = 0` would otherwise hand a zero-sized
@@ -909,6 +927,11 @@ root = "~/src"
 # sort = "score:desc, index:asc"
 # empty_query_sort = "index:asc"
 # initial_mode = "insert"       # insert | normal
+
+# [global.ui.picker.theme]      # picker colors; default is catppuccin-mocha
+# preset = "catppuccin-mocha"   # ansi | plain | catppuccin-mocha | catppuccin-latte | nord |
+#                               # dracula | tokyo-night | one-half-dark | solarized-dark | solarized-light
+# yellow = '#f9e2af'            # overrides: surface overlay muted blue purple green yellow red pink
 
 # [global.shell]
 # cd_command_name = "s"
@@ -1550,6 +1573,42 @@ exec_concurrency = 32
 
         assert!(load("matcher = \"bogus\"\n").is_err());
         assert!(load("sort = \"nope:desc\"\n").is_err());
+    }
+
+    #[test]
+    fn picker_theme_defaults_to_catppuccin_and_is_configurable() {
+        use kiri_tui::ratatui::style::Color;
+        let resolve = |body: &str| {
+            let tmp = TempDir::new().unwrap();
+            fs::write(
+                tmp.path().join("config.toml"),
+                format!("[global]\nroot = \"/r\"\n{body}"),
+            )
+            .unwrap();
+            ShokaConfig::load(&paths_at(tmp.path())).and_then(|cfg| cfg.resolve(None))
+        };
+        let title = |body: &str| resolve(body).unwrap().ui.picker.theme().unwrap().title.fg;
+
+        let mocha = Some(Color::Rgb(0x89, 0xb4, 0xfa));
+        assert_eq!(title(""), mocha, "unset = catppuccin-mocha");
+        assert_eq!(
+            title("\n[global.ui.picker.theme]\nyellow = \"#ff0000\"\n"),
+            mocha,
+            "overrides alone keep the default preset"
+        );
+        assert_ne!(
+            title("\n[global.ui.picker.theme]\npreset = \"nord\"\n"),
+            mocha
+        );
+        assert!(
+            resolve("\n[global.ui.picker.theme]\npreset = \"neon\"\n").is_err(),
+            "unknown preset"
+        );
+        assert!(
+            resolve("\n[global.ui.picker.theme]\npreset = \"plain\"\nyellow = \"#ff0000\"\n")
+                .is_err(),
+            "overrides need a palette preset, caught at load"
+        );
     }
 
     #[test]

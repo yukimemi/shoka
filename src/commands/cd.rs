@@ -284,7 +284,7 @@ pub(crate) async fn fuzzy_pick<'a>(
         bail!("nothing to pick — candidate list is empty");
     }
 
-    let (items, session, options) = picker_inputs(candidates, prompt, picker);
+    let (items, session, options) = picker_inputs(candidates, prompt, picker)?;
     let (session, input) = Session::start(session);
     let search = PickerSearch {
         session,
@@ -385,7 +385,8 @@ fn picker_inputs(
     candidates: &[&Repo],
     prompt: &str,
     picker: &PickerConfig,
-) -> (Vec<CandidateInput>, SessionOptions, Options) {
+) -> Result<(Vec<CandidateInput>, SessionOptions, Options)> {
+    let theme = picker.theme()?;
     let mut details = Vec::with_capacity(candidates.len());
     let items = candidates
         .iter()
@@ -421,7 +422,7 @@ fn picker_inputs(
             PickerMode::Insert => InputMode::Insert,
             PickerMode::Normal => InputMode::Normal,
         },
-        theme: crate::theme::picker_theme(),
+        theme,
         preview: Some(true),
         preview_provider: Some(Arc::new(move |value, _| {
             let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
@@ -429,7 +430,7 @@ fn picker_inputs(
         })),
         ..Default::default()
     };
-    (items, session, options)
+    Ok((items, session, options))
 }
 
 fn checkout_preview(path: &str) -> Preview {
@@ -510,7 +511,8 @@ mod tests {
     #[tokio::test]
     async fn picker_reports_match_ranges_for_highlighting() {
         let repo = r("kiri");
-        let (items, mut options, _) = picker_inputs(&[&repo], "cd to", &PickerConfig::default());
+        let (items, mut options, _) =
+            picker_inputs(&[&repo], "cd to", &PickerConfig::default()).unwrap();
         options.query = "kir".into();
         let (session, input) = Session::start(options);
         let mut snapshots = session.subscribe();
@@ -537,7 +539,8 @@ mod tests {
         let other = r("other");
         for (query, expected) in [("giji", 0usize), ("!giji", 1usize)] {
             let picker = PickerConfig::default();
-            let (items, mut options, _) = picker_inputs(&[&japanese, &other], "remove", &picker);
+            let (items, mut options, _) =
+                picker_inputs(&[&japanese, &other], "remove", &picker).unwrap();
             options.query = query.into();
             let (session, input) = Session::start(options);
             let search = PickerSearch {
@@ -610,7 +613,7 @@ mod tests {
         let mut second = r("project");
         second.path = Some(format!("{prefix}second").into());
         let (items, _, options) =
-            picker_inputs(&[&first, &second], "remove", &PickerConfig::default());
+            picker_inputs(&[&first, &second], "remove", &PickerConfig::default()).unwrap();
         let provider = options.preview_provider.unwrap();
         for (item, suffix) in items.iter().zip(["first", "second"]) {
             let preview = provider(&item.value, Default::default());
