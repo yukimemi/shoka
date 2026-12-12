@@ -36,10 +36,12 @@ use anyhow::{Context, Result, bail};
 use owo_colors::OwoColorize;
 
 use kiri_tui::{
-    InputMode, Options,
-    kiri_core::{CandidateInput, Preview, SessionOptions},
-    select,
+    InputMode, Options, Search,
+    kiri_core::{
+        CandidateInput, MatcherMode, Preview, ProviderEvent, Session, SessionOptions, Snapshot,
+    },
 };
+use tokio::sync::watch;
 use unicode_width::UnicodeWidthChar;
 
 use crate::cli::CdArgs;
@@ -283,8 +285,21 @@ pub(crate) async fn fuzzy_pick<'a>(
     }
 
     let (items, session, options) = picker_inputs(candidates, prompt, picker);
-    let outcome = select(items, session, options)
+    let (session, input) = Session::start(session);
+    let search = PickerSearch {
+        session,
+        matcher: picker.matcher,
+    };
+    tokio::spawn(async move {
+        for item in items {
+            if input.send(ProviderEvent::Candidate(item)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let outcome = tokio::task::spawn_blocking(move || kiri_tui::run(&search, None, options))
         .await
+        .context("terminal picker task failed")?
         .context("repo selection failed")?;
     let Some(picked) = outcome.accepted.and_then(|mut v| v.pop()) else {
         bail!("repo selection cancelled");
@@ -309,6 +324,61 @@ pub(crate) async fn fuzzy_pick<'a>(
         detail.map_or_else(String::new, |path| format!("  {path}"))
     );
     Ok(chosen)
+}
+
+struct PickerSearch {
+    session: Session,
+    matcher: MatcherMode,
+}
+
+impl Search for PickerSearch {
+    fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
+        let mut snapshots = self.session.subscribe();
+        // Only the hybrid modes can show fallback hits before Migemo expansion.
+        if !matches!(
+            self.matcher,
+            MatcherMode::FuzzyMigemo | MatcherMode::ExactMigemo
+        ) {
+            return snapshots;
+        }
+        let (visible, receiver) = watch::channel(picker_snapshot(&snapshots.borrow_and_update()));
+        tokio::spawn(async move {
+            while snapshots.changed().await.is_ok() {
+                if visible
+                    .send(picker_snapshot(&snapshots.borrow_and_update()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        receiver
+    }
+
+    fn set_query(&self, query: String) -> u64 {
+        self.session.set_query(query)
+    }
+}
+
+fn picker_snapshot(snapshot: &Arc<Snapshot>) -> Arc<Snapshot> {
+    // The picker can accept any displayed row. Migemo expansion can remove a
+    // provisional hit for a negated term, so hide such rows until matching ends.
+    // Treat any `!` as potential negation rather than duplicating kiri's parser.
+    if snapshot.matching && !snapshot.results.is_empty() && snapshot.query.contains('!') {
+        Arc::new(Snapshot {
+            revision: snapshot.revision,
+            history_revision: snapshot.history_revision,
+            query: snapshot.query.clone(),
+            discovering: snapshot.discovering,
+            matching: true,
+            candidates: snapshot.candidates,
+            matched: 0,
+            results: Vec::new(),
+            error: snapshot.error.clone(),
+        })
+    } else {
+        Arc::clone(snapshot)
+    }
 }
 
 fn picker_inputs(
@@ -439,8 +509,6 @@ mod tests {
 
     #[tokio::test]
     async fn picker_reports_match_ranges_for_highlighting() {
-        use kiri_tui::kiri_core::{ProviderEvent, Session};
-
         let repo = r("kiri");
         let (items, mut options, _) = picker_inputs(&[&repo], "cd to", &PickerConfig::default());
         options.query = "kir".into();
@@ -463,30 +531,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn picker_matches_romanized_checkout_path() {
-        use kiri_tui::kiri_core::{ProviderEvent, Session};
-
+    async fn picker_matches_and_excludes_romanized_checkout_path() {
         let mut japanese = r("project");
         japanese.path = Some("/checkouts/議事録".into());
         let other = r("other");
-        let (items, mut options, _) =
-            picker_inputs(&[&japanese, &other], "cd to", &PickerConfig::default());
-        options.query = "giji".into();
-        let (session, input) = Session::start(options);
-        let mut snapshots = session.subscribe();
-        for item in items {
-            input.send(ProviderEvent::Candidate(item)).await.unwrap();
+        for (query, expected) in [("giji", 0usize), ("!giji", 1usize)] {
+            let picker = PickerConfig::default();
+            let (items, mut options, _) = picker_inputs(&[&japanese, &other], "remove", &picker);
+            options.query = query.into();
+            let (session, input) = Session::start(options);
+            let search = PickerSearch {
+                session,
+                matcher: picker.matcher,
+            };
+            let mut snapshots = search.subscribe();
+            for item in items {
+                input.send(ProviderEvent::Candidate(item)).await.unwrap();
+            }
+            drop(input);
+            let snapshot = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                snapshots.wait_for(|s| !s.discovering && !s.matching),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(snapshot.results.len(), 1);
+            assert_eq!(snapshot.results[0].candidate.value, expected.to_le_bytes());
         }
-        drop(input);
-        let snapshot = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            snapshots.wait_for(|s| !s.discovering && !s.matching),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(snapshot.results.len(), 1);
-        assert_eq!(snapshot.results[0].candidate.value, 0usize.to_le_bytes());
+    }
+
+    #[test]
+    fn picker_hides_provisional_negation_hits() {
+        use kiri_tui::kiri_core::{Candidate, MatchKind, SearchMatch};
+
+        let mut snapshot = Arc::new(Snapshot {
+            revision: 1,
+            history_revision: 0,
+            query: "!giji".into(),
+            discovering: false,
+            matching: true,
+            candidates: 1,
+            matched: 1,
+            results: vec![SearchMatch {
+                candidate: Arc::new(Candidate {
+                    id: 0,
+                    text: "project  →  /checkouts/議事録".into(),
+                    value: 0usize.to_le_bytes().to_vec(),
+                    size: None,
+                    modified: None,
+                    location: None,
+                }),
+                score: 0,
+                kind: MatchKind::All,
+                ranges: Vec::new(),
+            }],
+            error: None,
+        });
+        // A first-pass hit is enough for kiri's Enter handler, even if matching
+        // is still in progress. Do not let the checkout reach that list.
+        assert!(picker_snapshot(&snapshot).results.is_empty());
+
+        // A positive query's first-pass highlight can be shown while Migemo runs.
+        let positive = Arc::get_mut(&mut snapshot).unwrap();
+        positive.query = "project".into();
+        positive.results[0].kind = MatchKind::Fuzzy;
+        positive.results[0].ranges = vec![(0, 7)];
+        assert_eq!(picker_snapshot(&snapshot).results[0].ranges, [(0, 7)]);
     }
 
     #[test]
