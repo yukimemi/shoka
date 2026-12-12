@@ -340,7 +340,9 @@ fn picker_inputs(
         case_sensitive: picker.case_sensitive,
         sort: picker.sort.clone(),
         empty_query_sort: picker.empty_query_sort.clone(),
-        limit: None,
+        // Match ranges (the highlight) and progressive results are only
+        // produced for a bounded session; the shelf is the bound.
+        limit: Some(candidates.len().max(1)),
         ..Default::default()
     };
     let options = Options {
@@ -349,6 +351,7 @@ fn picker_inputs(
             PickerMode::Insert => InputMode::Insert,
             PickerMode::Normal => InputMode::Normal,
         },
+        theme: crate::theme::picker_theme(),
         preview: Some(true),
         preview_provider: Some(Arc::new(move |value, _| {
             let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
@@ -432,6 +435,31 @@ mod tests {
 
     fn r_owned(owner: &str, name: &str) -> Repo {
         Repo::new("github.com", owner, name)
+    }
+
+    #[tokio::test]
+    async fn picker_reports_match_ranges_for_highlighting() {
+        use kiri_tui::kiri_core::{ProviderEvent, Session};
+
+        let repo = r("kiri");
+        let (items, mut options, _) = picker_inputs(&[&repo], "cd to", &PickerConfig::default());
+        options.query = "kir".into();
+        let (session, input) = Session::start(options);
+        let mut snapshots = session.subscribe();
+        for item in items {
+            input.send(ProviderEvent::Candidate(item)).await.unwrap();
+        }
+        drop(input);
+        let snapshot = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            snapshots.wait_for(|s| !s.discovering && !s.matching),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let hit = &snapshot.results[0];
+        let (start, end) = hit.ranges[0];
+        assert_eq!(&hit.candidate.text[start..end], "kir");
     }
 
     #[tokio::test]
