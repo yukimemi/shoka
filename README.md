@@ -260,6 +260,18 @@ How the `shoka cd` / `shoka rm` picker matches and orders repos.
 | `empty_query_sort` | `"index:asc"` | Order shown before anything is typed. |
 | `initial_mode` | `"insert"` | `insert` (type right away) or `normal` (Vim-style navigation first). |
 
+#### `[global.ui.picker.theme]`
+
+Colors of the picker, powered by [kiri-tui](https://crates.io/crates/kiri-tui)'s theme presets.
+
+```toml
+[global.ui.picker.theme]
+preset = "nord"        # default: "catppuccin-mocha"
+yellow = "#f9e2af"     # optional per-color overrides
+```
+
+`preset` is one of `ansi` (the terminal's own palette), `plain`, `catppuccin-mocha`, `catppuccin-latte`, `nord`, `dracula`, `tokyo-night`, `one-half-dark`, `solarized-dark`, `solarized-light`. Overrides (`#rrggbb`): `surface` (selected row), `overlay` (borders), `muted` (status, secondary text), `blue` (titles), `purple` (`[NORMAL]`), `green` (`[INSERT]`, marks), `yellow` (matches), `red` (errors), `pink` (cursor). Overrides require a palette preset (not `ansi`/`plain`). Only the picker is themed; the dashboard keeps its Catppuccin colors. `NO_COLOR` disables colors.
+
 #### `[global.shell]`
 
 | Key | Default | Description |

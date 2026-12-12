@@ -2910,9 +2910,9 @@ dependencies = [
 
 [[package]]
 name = "kiri-core"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05618dd6c55fbd69a138424a2d4a817c6bf741dcb0e5bb9580f99249f8d649ec"
+checksum = "32c4195783454a78cff5771fe44347e70a322082ac5755ecf35927b6cdce5ad1"
 dependencies = [
  "grep-regex",
  "grep-searcher",
@@ -2928,18 +2928,18 @@ dependencies = [
 
 [[package]]
 name = "kiri-migemo"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524308dcc2411f368991af97c8955258e95888d183e699cebe0d1dcc16c7b63"
+checksum = "7190a44d87377d75e9c2a08268785445aa363f0903091e239cf86ff00e6c3296"
 dependencies = [
  "byteorder",
 ]
 
 [[package]]
 name = "kiri-protocol"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "679a33375c3214cda3c83b134e574c449e93428c59e905346c37ef799f5b769e"
+checksum = "f8872cd15172ec0a5a3e7e05923c865d7c8d7b93104d5d5d90ed47bf681a6ac6"
 dependencies = [
  "anyhow",
  "kiri-core",
@@ -2950,9 +2950,9 @@ dependencies = [
 
 [[package]]
 name = "kiri-tui"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d72515e9e9a26164e6572d00da828245159784c7c16a7f38c3da14c44a809fbd"
+checksum = "4a2285433b2d30d070c070bcc556882954f170b0e55ddfdf49e4322ea9c90400"
 dependencies = [
  "anyhow",
  "clap",

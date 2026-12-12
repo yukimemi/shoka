@@ -6,8 +6,7 @@
 //! refresh can swap in Frappé / Macchiato / Latte by retargeting
 //! these constants only.
 
-use kiri_tui::Theme;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Color;
 
 // Background ramp (deepest → lightest).
 pub const MANTLE: Color = Color::Rgb(0x18, 0x18, 0x25);
@@ -31,28 +30,3 @@ pub const PEACH: Color = Color::Rgb(0xfa, 0xb3, 0x87);
 pub const RED: Color = Color::Rgb(0xf3, 0x8b, 0xa8);
 pub const MAUVE: Color = Color::Rgb(0xcb, 0xa6, 0xf7);
 pub const PINK: Color = Color::Rgb(0xf5, 0xc2, 0xe7);
-
-/// The `shoka cd` / `shoka rm` picker in the same Catppuccin palette as the
-/// dashboard. Row and query text keep the terminal's own foreground; only
-/// accents are colored. Catppuccin Mocha is a dark palette, so its pastel
-/// accents (mode tags, titles) have low contrast on a light terminal.
-pub fn picker_theme() -> Theme {
-    let fg = |color| Style::default().fg(color);
-    let bold = |color| fg(color).add_modifier(Modifier::BOLD);
-    Theme {
-        border: fg(SURFACE1),
-        title: bold(LAVENDER),
-        mode_insert: bold(GREEN),
-        mode_normal: bold(PEACH),
-        selected: bold(PINK).bg(SURFACE0),
-        cursor: bold(PINK),
-        matched: bold(YELLOW),
-        marked: bold(GREEN),
-        unmarked: fg(OVERLAY),
-        status: fg(OVERLAY),
-        preview_number: fg(OVERLAY),
-        preview_focus: bold(PINK).bg(SURFACE0),
-        preview_note: fg(OVERLAY),
-        ..Theme::default()
-    }
-}
