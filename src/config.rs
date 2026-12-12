@@ -1600,6 +1600,15 @@ exec_concurrency = 32
             title("\n[global.ui.picker.theme]\npreset = \"nord\"\n"),
             mocha
         );
+        let matched = resolve("\n[global.ui.picker.theme]\nyellow = \"#ff0000\"\n")
+            .unwrap()
+            .ui
+            .picker
+            .theme()
+            .unwrap()
+            .matched
+            .fg;
+        assert_eq!(matched, Some(Color::Rgb(255, 0, 0)), "override is applied");
         assert!(
             resolve("\n[global.ui.picker.theme]\npreset = \"neon\"\n").is_err(),
             "unknown preset"
