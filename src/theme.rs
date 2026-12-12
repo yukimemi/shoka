@@ -33,8 +33,9 @@ pub const MAUVE: Color = Color::Rgb(0xcb, 0xa6, 0xf7);
 pub const PINK: Color = Color::Rgb(0xf5, 0xc2, 0xe7);
 
 /// The `shoka cd` / `shoka rm` picker in the same Catppuccin palette as the
-/// dashboard. Row and query text keep the terminal's own foreground so the
-/// picker stays readable on light terminals; only accents are colored.
+/// dashboard. Row and query text keep the terminal's own foreground; only
+/// accents are colored. Catppuccin Mocha is a dark palette, so its pastel
+/// accents (mode tags, titles) have low contrast on a light terminal.
 pub fn picker_theme() -> Theme {
     let fg = |color| Style::default().fg(color);
     let bold = |color| fg(color).add_modifier(Modifier::BOLD);
