@@ -2910,9 +2910,9 @@ dependencies = [
 
 [[package]]
 name = "kiri-core"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72a38a78024514416f56486441135ccba3835bb10118c6640691b8f561e18665"
+checksum = "05618dd6c55fbd69a138424a2d4a817c6bf741dcb0e5bb9580f99249f8d649ec"
 dependencies = [
  "grep-regex",
  "grep-searcher",
@@ -2928,18 +2928,18 @@ dependencies = [
 
 [[package]]
 name = "kiri-migemo"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "105e491362f3a9ee842e8dc057b69e86e0a6afdc10022cb77aba3e43ed901ad3"
+checksum = "d524308dcc2411f368991af97c8955258e95888d183e699cebe0d1dcc16c7b63"
 dependencies = [
  "byteorder",
 ]
 
 [[package]]
 name = "kiri-protocol"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e362a7e124aaad9004d990515886c6c2ab69fbe55236b105cbdc65e36c110738"
+checksum = "679a33375c3214cda3c83b134e574c449e93428c59e905346c37ef799f5b769e"
 dependencies = [
  "anyhow",
  "kiri-core",
@@ -2950,9 +2950,9 @@ dependencies = [
 
 [[package]]
 name = "kiri-tui"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65704e3aa6aa04d6ef9e8390de5cdc5406565e43a0a40b9f7056a564ec56a20f"
+checksum = "d72515e9e9a26164e6572d00da828245159784c7c16a7f38c3da14c44a809fbd"
 dependencies = [
  "anyhow",
  "clap",
@@ -5250,9 +5250,9 @@ dependencies = [
 
 [[package]]
 name = "unicode-segmentation"
-version = "1.13.3"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unicode-truncate"
