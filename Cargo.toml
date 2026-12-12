@@ -70,7 +70,7 @@ gix = { version = "0.91.0", default-features = false, features = [
 
 # Recursive directory walking for `shoka import` (find `.git`
 # subdirs in a ghq-style tree).
-walkdir = "2.5.1"
+walkdir = "3.1.0"
 
 # TUI (Phase 2 dashboard). nucleo carries the fuzzy-match algorithm
 # only — `cd` / `rm` pickers use kiri-tui; inquire handles prompts
