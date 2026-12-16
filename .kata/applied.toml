@@ -1,5 +1,5 @@
 preset = "github.com/yukimemi/pj-presets:rust-cli"
-applied_at = "2026-12-15T03:31:21.026019483Z"
+applied_at = "2026-12-16T03:22:46.698630227Z"
 
 [[templates]]
 source = "github.com/yukimemi/pj-base"
@@ -8,7 +8,7 @@ version = "0.18.0"
 
 [[templates]]
 source = "github.com/yukimemi/pj-rust"
-rev = "50ca981b2d86619488d9eedd7e91da82d4b4819c"
+rev = "6f494b09e03cc8c952ee445cd3ea57da33078d32"
 version = "0.8.1"
 
 [[templates]]
@@ -39,7 +39,7 @@ content_hash = "6516f45e93710c8a3178c88560d6467a384a8afae73b2ae27e2664ae07af2410
 content_hash = "4e2735f40c2ae61014810159a2458da2edc1646589f5f65d9f2f3d099366c9a8"
 
 [files.".github/workflows/ci.yml"]
-content_hash = "8789f269176b20852e44374e81124713b7146f3effd8d01d52045d01a1e6efdc"
+content_hash = "aaffdf1d3a866a7767b8a7c1b2e5e34482182238c69bec12ae6413a1d51e571a"
 
 [files.".github/workflows/claude-review.yml"]
 content_hash = "4a8e47aabb3cdf2a59030d5194467022f0efb53bb1819d4495752020d10be773"
