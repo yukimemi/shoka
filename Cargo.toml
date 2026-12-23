@@ -114,7 +114,7 @@ rustls = { version = "0.23.49", default-features = false, features = [
 [target.'cfg(unix)'.dependencies]
 # setsid() for detached background refresh spawn. Tiny crate,
 # unix-only dep so Windows builds don't pull it.
-libc = "0.2.191"
+libc = "0.2.192"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
