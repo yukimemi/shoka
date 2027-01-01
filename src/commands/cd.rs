@@ -30,7 +30,12 @@
 //! produces a clear shoka error rather than the shell's confusing
 //! `cd: No such file or directory`.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use owo_colors::OwoColorize;
@@ -38,7 +43,8 @@ use owo_colors::OwoColorize;
 use kiri_tui::{
     InputMode, Options, Search,
     kiri_core::{
-        CandidateInput, MatcherMode, Preview, ProviderEvent, Session, SessionOptions, Snapshot,
+        CandidateInput, MatcherMode, Preview, PreviewOptions, ProviderEvent, Session,
+        SessionOptions, Snapshot,
     },
 };
 use tokio::sync::watch;
@@ -48,7 +54,7 @@ use crate::cli::CdArgs;
 use crate::commands::ShokaContext;
 #[cfg(test)]
 use crate::config::ShokaConfig;
-use crate::config::{PickerConfig, PickerMode};
+use crate::config::{PickerConfig, PickerMode, ResolvedConfig};
 use crate::state::{Repo, Shelf};
 
 /// Env var the shell wrapper uses to receive the resolved path
@@ -76,9 +82,10 @@ pub async fn run(ctx: &ShokaContext, args: CdArgs) -> Result<()> {
         );
     }
 
+    let preview = PickerPreview::Contents(resolved);
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker).await?,
-        None => fuzzy_pick(&tag_filtered, "cd to", &resolved.ui.picker).await?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker, preview).await?,
+        None => fuzzy_pick(&tag_filtered, "cd to", &resolved.ui.picker, preview).await?,
     };
 
     let path = resolved.clone_path_for_one(chosen)?;
@@ -235,6 +242,11 @@ fn hex_upper(nibble: u8) -> char {
     }
 }
 
+pub(crate) enum PickerPreview<'a> {
+    Contents(&'a ResolvedConfig),
+    CheckoutPath,
+}
+
 /// Match `hint` against the candidate slugs (case-insensitive
 /// substring). One hit ⇒ return it directly. Multiple ⇒ open a
 /// fuzzy picker pre-seeded with the narrowed set. Zero ⇒ error out.
@@ -242,6 +254,7 @@ pub(crate) async fn choose_by_hint<'a>(
     candidates: &[&'a Repo],
     hint: &str,
     picker: &PickerConfig,
+    preview: PickerPreview<'_>,
 ) -> Result<&'a Repo> {
     let hint_lc = hint.to_lowercase();
     let matches: Vec<&'a Repo> = candidates
@@ -256,7 +269,15 @@ pub(crate) async fn choose_by_hint<'a>(
              try `shoka list` to see what's there"
         ),
         1 => Ok(matches[0]),
-        _ => fuzzy_pick(&matches, &format!("multiple matches for `{hint}`"), picker).await,
+        _ => {
+            fuzzy_pick(
+                &matches,
+                &format!("multiple matches for `{hint}`"),
+                picker,
+                preview,
+            )
+            .await
+        }
     }
 }
 
@@ -277,6 +298,7 @@ pub(crate) async fn fuzzy_pick<'a>(
     candidates: &[&'a Repo],
     prompt: &str,
     picker: &PickerConfig,
+    preview: PickerPreview<'_>,
 ) -> Result<&'a Repo> {
     if candidates.is_empty() {
         // Defensive: callers already filter to non-empty, but in case
@@ -284,7 +306,7 @@ pub(crate) async fn fuzzy_pick<'a>(
         bail!("nothing to pick — candidate list is empty");
     }
 
-    let (items, session, options) = picker_inputs(candidates, prompt, picker)?;
+    let (items, session, options) = picker_inputs(candidates, prompt, picker, preview)?;
     let (session, input) = Session::start(session);
     let search = PickerSearch {
         session,
@@ -381,27 +403,38 @@ fn picker_snapshot(snapshot: &Arc<Snapshot>) -> Arc<Snapshot> {
     }
 }
 
+enum PreviewTarget {
+    Contents(Result<PathBuf>),
+    CheckoutPath(String),
+}
+
 fn picker_inputs(
     candidates: &[&Repo],
     prompt: &str,
     picker: &PickerConfig,
+    preview: PickerPreview<'_>,
 ) -> Result<(Vec<CandidateInput>, SessionOptions, Options)> {
     let theme = picker.theme()?;
-    let mut details = Vec::with_capacity(candidates.len());
+    let mut targets = Vec::with_capacity(candidates.len());
+    let mut engine = None;
     let items = candidates
         .iter()
         .enumerate()
         .map(|(i, repo)| {
             let slug = repo.slug();
-            let text = if let Some(path) = repo.path.as_deref() {
-                let path = tilde_shorten(path);
-                let text = format!("{slug}  →  {path}");
-                details.push(path);
-                text
-            } else {
-                details.push(slug.clone());
-                slug
+            let path = repo.path.as_deref().map(tilde_shorten);
+            let text = match &path {
+                Some(path) => format!("{slug}  →  {path}"),
+                None => slug,
             };
+            targets.push(match preview {
+                PickerPreview::Contents(config) => {
+                    PreviewTarget::Contents(config.clone_path_for(repo, &mut engine))
+                }
+                PickerPreview::CheckoutPath => {
+                    PreviewTarget::CheckoutPath(path.unwrap_or_else(|| text.clone()))
+                }
+            });
             CandidateInput::new(text, i.to_le_bytes().to_vec())
         })
         .collect();
@@ -424,17 +457,127 @@ fn picker_inputs(
         },
         theme,
         preview: Some(true),
-        preview_provider: Some(Arc::new(move |value, _| {
+        preview_provider: Some(Arc::new(move |value, options| {
             let index = usize::from_le_bytes(value.try_into().expect("candidate index"));
-            checkout_preview(&details[index])
+            match &targets[index] {
+                PreviewTarget::Contents(Ok(path)) => contents_preview(path, &options),
+                PreviewTarget::Contents(Err(_)) => preview_message("Cannot resolve checkout path"),
+                PreviewTarget::CheckoutPath(path) => checkout_preview(path),
+            }
         })),
         ..Default::default()
     };
     Ok((items, session, options))
 }
 
+fn contents_preview(path: &Path, options: &PreviewOptions) -> Preview {
+    const README_NAMES: &[&str] = &[
+        "README.md",
+        "README.markdown",
+        "README.rst",
+        "README.adoc",
+        "README.txt",
+        "README",
+    ];
+
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return preview_message("Checkout not found");
+        }
+        Err(_) => return preview_message("Cannot read checkout"),
+    };
+    let mut readmes: Vec<_> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let rank = README_NAMES.iter().position(|candidate| {
+                name.to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(candidate))
+            })?;
+            entry
+                .file_type()
+                .ok()?
+                .is_file()
+                .then(|| (rank, entry.path()))
+        })
+        .collect();
+    readmes.sort_unstable();
+
+    let limit = options.before + options.after + 1;
+    for (_, readme) in readmes {
+        if let Some(preview) = readme_preview(&readme, limit) {
+            return preview;
+        }
+    }
+    tree_preview(path, limit)
+}
+
+fn readme_preview(path: &Path, limit: usize) -> Option<Preview> {
+    const MAX_BYTES: usize = 64 * 1024;
+
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let clipped = bytes.len() > MAX_BYTES;
+    bytes.truncate(MAX_BYTES);
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut lines = text.lines();
+    Some(Preview {
+        start_line: 1,
+        lines: lines.by_ref().take(limit).map(str::to_owned).collect(),
+        truncated: clipped || lines.next().is_some(),
+        ..Default::default()
+    })
+}
+
+fn tree_preview(path: &Path, limit: usize) -> Preview {
+    let mut entries = walkdir::WalkDir::new(path)
+        .min_depth(1)
+        .max_depth(2)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| !matches!(entry.file_name().to_str(), Some(".git" | ".jj")))
+        .filter_map(|entry| entry.ok())
+        .peekable();
+    if entries.peek().is_none() {
+        return preview_message("No README or files");
+    }
+
+    let mut lines = vec!["No readable README".into()];
+    lines.extend(entries.by_ref().take(limit - 1).map(|entry| {
+        let indent = if entry.depth() == 1 { "" } else { "  " };
+        let suffix = if entry.file_type().is_dir() { "/" } else { "" };
+        format!("{indent}{}{suffix}", entry.file_name().to_string_lossy())
+    }));
+    Preview {
+        start_line: 1,
+        lines,
+        truncated: entries.next().is_some(),
+        ..Default::default()
+    }
+}
+
+fn preview_message(message: &str) -> Preview {
+    Preview {
+        start_line: 1,
+        lines: vec![message.to_owned()],
+        ..Default::default()
+    }
+}
+
 fn checkout_preview(path: &str) -> Preview {
-    // kiri 0.6 clips preview lines rather than wrapping them. Its smallest
+    // kiri clips preview lines rather than wrapping them. Its smallest
     // visible pane is 30 columns, including borders and line numbers.
     // Wrap conservatively and focus the tail so distinct checkout names
     // are immediately visible; Shift-Up/Down exposes the rest.
@@ -511,8 +654,13 @@ mod tests {
     #[tokio::test]
     async fn picker_reports_match_ranges_for_highlighting() {
         let repo = r("kiri");
-        let (items, mut options, _) =
-            picker_inputs(&[&repo], "cd to", &PickerConfig::default()).unwrap();
+        let (items, mut options, _) = picker_inputs(
+            &[&repo],
+            "cd to",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .unwrap();
         options.query = "kir".into();
         let (session, input) = Session::start(options);
         let mut snapshots = session.subscribe();
@@ -539,8 +687,13 @@ mod tests {
         let other = r("other");
         for (query, expected) in [("giji", 0usize), ("!giji", 1usize)] {
             let picker = PickerConfig::default();
-            let (items, mut options, _) =
-                picker_inputs(&[&japanese, &other], "remove", &picker).unwrap();
+            let (items, mut options, _) = picker_inputs(
+                &[&japanese, &other],
+                "remove",
+                &picker,
+                PickerPreview::CheckoutPath,
+            )
+            .unwrap();
             options.query = query.into();
             let (session, input) = Session::start(options);
             let search = PickerSearch {
@@ -612,8 +765,13 @@ mod tests {
         first.path = Some(format!("{prefix}first").into());
         let mut second = r("project");
         second.path = Some(format!("{prefix}second").into());
-        let (items, _, options) =
-            picker_inputs(&[&first, &second], "remove", &PickerConfig::default()).unwrap();
+        let (items, _, options) = picker_inputs(
+            &[&first, &second],
+            "remove",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .unwrap();
         let provider = options.preview_provider.unwrap();
         for (item, suffix) in items.iter().zip(["first", "second"]) {
             let preview = provider(&item.value, Default::default());
@@ -628,6 +786,107 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cd_preview_reads_the_selected_checkouts_readme() {
+        let temp = tempfile::tempdir().unwrap();
+        let resolved = resolved_with_layout("{{ root }}/{{ name }}", temp.path().to_str().unwrap());
+        let first = r("layout");
+        let second = r("imported").with_path(temp.path().join("override"));
+
+        let layout = temp.path().join("layout");
+        fs::create_dir(&layout).unwrap();
+        fs::write(layout.join("README"), "not the preferred README").unwrap();
+        fs::write(layout.join("Readme.Md"), "# Layout\r\n\r\n説明\r\n").unwrap();
+        let imported = second.path.as_ref().unwrap();
+        fs::create_dir(imported).unwrap();
+        fs::write(imported.join("README.rst"), "Imported project\n").unwrap();
+
+        let (items, _, options) = picker_inputs(
+            &[&first, &second],
+            "cd to",
+            &resolved.ui.picker,
+            PickerPreview::Contents(&resolved),
+        )
+        .unwrap();
+        let provider = options.preview_provider.unwrap();
+        assert_eq!(
+            provider(&items[0].value, PreviewOptions::default()).lines,
+            ["# Layout", "", "説明"]
+        );
+        assert_eq!(
+            provider(&items[1].value, PreviewOptions::default()).lines,
+            ["Imported project"]
+        );
+    }
+
+    #[test]
+    fn cd_preview_shows_a_shallow_tree_without_a_readable_readme() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("src").join("nested")).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::write(root.join(".jj"), "").unwrap();
+        fs::write(root.join("src").join("lib.rs"), "").unwrap();
+        fs::write(root.join("src").join("nested").join("deeper.rs"), "").unwrap();
+        let expected = ["No readable README", "src/", "  lib.rs", "  nested/"];
+
+        let options = PreviewOptions::default();
+        assert_eq!(contents_preview(root, &options).lines, expected);
+
+        fs::write(root.join("README.md"), b"not\0text").unwrap();
+        let preview = contents_preview(root, &options);
+        assert_eq!(
+            preview.lines,
+            [
+                "No readable README",
+                "README.md",
+                "src/",
+                "  lib.rs",
+                "  nested/"
+            ]
+        );
+        let short = contents_preview(
+            root,
+            &PreviewOptions {
+                before: 0,
+                after: 2,
+                ..options
+            },
+        );
+        assert_eq!(short.lines, ["No readable README", "README.md", "src/"]);
+        assert!(short.truncated);
+    }
+
+    #[test]
+    fn cd_preview_distinguishes_empty_and_missing_checkouts() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = PreviewOptions::default();
+        assert_eq!(
+            contents_preview(temp.path(), &options).lines,
+            ["No README or files"]
+        );
+        assert_eq!(
+            contents_preview(&temp.path().join("missing"), &options).lines,
+            ["Checkout not found"]
+        );
+    }
+
+    #[test]
+    fn cd_preview_reports_truncated_readme_content() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("README.md"), "first\nsecond\nthird\n").unwrap();
+        let preview = contents_preview(
+            temp.path(),
+            &PreviewOptions {
+                before: 0,
+                after: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!(preview.lines, ["first", "second"]);
+        assert!(preview.truncated);
+    }
+
     #[tokio::test]
     async fn hint_filters_to_substring_case_insensitive() {
         let a = r("shoka");
@@ -636,15 +895,25 @@ mod tests {
         let candidates: Vec<&Repo> = vec![&a, &b, &c];
 
         // Unique substring match → returns the unique candidate.
-        let picked = choose_by_hint(&candidates, "ren", &PickerConfig::default())
-            .await
-            .unwrap();
+        let picked = choose_by_hint(
+            &candidates,
+            "ren",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .await
+        .unwrap();
         assert_eq!(picked.name, "renri");
 
         // Case-insensitive — uppercase hint still matches.
-        let picked = choose_by_hint(&candidates, "RENRI", &PickerConfig::default())
-            .await
-            .unwrap();
+        let picked = choose_by_hint(
+            &candidates,
+            "RENRI",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .await
+        .unwrap();
         assert_eq!(picked.name, "renri");
     }
 
@@ -652,9 +921,14 @@ mod tests {
     async fn hint_with_zero_matches_errors_cleanly() {
         let a = r("shoka");
         let candidates: Vec<&Repo> = vec![&a];
-        let err = choose_by_hint(&candidates, "no-such-thing", &PickerConfig::default())
-            .await
-            .unwrap_err();
+        let err = choose_by_hint(
+            &candidates,
+            "no-such-thing",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .await
+        .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("no repos on the shelf match"),
@@ -670,9 +944,14 @@ mod tests {
         let a = r_owned("rust-org", "alpha");
         let b = r_owned("other-org", "beta");
         let candidates: Vec<&Repo> = vec![&a, &b];
-        let picked = choose_by_hint(&candidates, "rust-org", &PickerConfig::default())
-            .await
-            .unwrap();
+        let picked = choose_by_hint(
+            &candidates,
+            "rust-org",
+            &PickerConfig::default(),
+            PickerPreview::CheckoutPath,
+        )
+        .await
+        .unwrap();
         assert_eq!(picked.name, "alpha");
     }
 

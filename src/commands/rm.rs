@@ -29,7 +29,7 @@ use owo_colors::OwoColorize;
 use crate::actions::{VcsKind, detect_vcs};
 use crate::cli::RmArgs;
 use crate::commands::ShokaContext;
-use crate::commands::cd::{choose_by_hint, fuzzy_pick};
+use crate::commands::cd::{PickerPreview, choose_by_hint, fuzzy_pick};
 use crate::git_status;
 use crate::state::{Repo, Shelf};
 
@@ -51,9 +51,10 @@ pub async fn run(ctx: &ShokaContext, args: RmArgs) -> Result<()> {
         );
     }
 
+    let preview = PickerPreview::CheckoutPath;
     let chosen = match args.repo.as_deref() {
-        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker).await?,
-        None => fuzzy_pick(&tag_filtered, "remove", &resolved.ui.picker).await?,
+        Some(hint) => choose_by_hint(&tag_filtered, hint, &resolved.ui.picker, preview).await?,
+        None => fuzzy_pick(&tag_filtered, "remove", &resolved.ui.picker, preview).await?,
     };
 
     // Capture the chosen repo's identity + resolved path as owned
