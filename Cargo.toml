@@ -81,7 +81,7 @@ nucleo = "0.5"
 # Embeddable fuzzy picker (Migemo search, Vim modes) behind `shoka cd` / `rm`.
 kiri-tui = "0.9.0"
 octocrab = "0.55.7"
-kaishin = "0.7.5"
+kaishin = "0.7.6"
 open = "5.4.5"
 
 # Clipboard for `y` (yank slug). `arboard` is the cross-platform
